@@ -1,0 +1,19 @@
+services:
+  headscale:
+    image: headscale/headscale:${HEADSCALE_IMAGE_TAG:-0.29.8}
+    container_name: headscale
+    restart: unless-stopped
+    command: serve
+    volumes:
+      - ./config:/etc/headscale
+      - ./data:/var/lib/headscale
+      - ../certbot/conf:/certs:ro
+    ports:
+      # 自建控制面入口，TLS 由 acme.sh 签发的通配符证书提供，
+      # 不走 NPM 反代（NPM 依赖 tailscale 容器网络，存在循环依赖）
+      - "${HEADSCALE_PORT:-7443}:8443"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3

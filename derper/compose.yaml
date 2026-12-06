@@ -4,6 +4,7 @@ services:
       context: .
       args:
         - GOPROXY=${GOPROXY:-https://proxy.golang.org,direct}
+        - ALPINE_MIRROR=${ALPINE_MIRROR:-}
     container_name: derper
     restart: unless-stopped
     network_mode: service:tailscale

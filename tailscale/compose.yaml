@@ -17,13 +17,26 @@ services:
     volumes:
       - ./tailscale/state:/var/lib/tailscale
     environment:
+      # pre-auth key 由 deploy.sh 调用 headscale CLI 自动生成后注入
       - TS_AUTHKEY=${TS_AUTHKEY:-}
+      # 自建 Headscale 控制面地址
+      - TS_EXTRA_ARGS=--login-server=${HEADSCALE_URL:?HEADSCALE_URL not set in .env}
       - TS_STATE_DIR=/var/lib/tailscale
       - TS_USERSPACE=false
-      - TS_ACCEPT_DNS=${TS_ACCEPT_DNS:-true}
+      # false：tailscaled 会把共享网络命名空间的 resolv.conf 改成 quad100，
+      # 其上游是宿主机 systemd-resolved 的 127.0.0.53，npm 容器内 DNS 死锁
+      - TS_ACCEPT_DNS=${TS_ACCEPT_DNS:-false}
+    # npm 通过 network_mode: service:tailscale 共享网络，docker 创建 npm 时
+    # 会复制本容器的 resolv.conf；公网 DNS 由 .env 的 CONTAINER_DNS_* 指定
+    dns:
+      - ${CONTAINER_DNS_1:-223.5.5.5}
+      - ${CONTAINER_DNS_2:-119.29.29.29}
     ports:
       - "80:80"
+      # NAT VPS 服务商把外网 NPM_PUBLIC_PORT（如 6443）NAT 到内网 443，
+      # 内网 443 必须保持监听；NPM_PUBLIC_PORT 映射用于非公网场景直连
       - "443:443"
+      - "${NPM_PUBLIC_PORT:-6443}:443"
       - "127.0.0.1:81:81"
       - "41641:41641/udp"
       - "2220-2230:2220-2230"

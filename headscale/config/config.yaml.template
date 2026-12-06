@@ -1,0 +1,81 @@
+---
+# 本模板由 scripts/deploy.sh 渲染为 headscale/config/config.yaml（生成文件不入库）
+# 占位符：
+#   __HEADSCALE_URL__  控制面对外地址（来自 .env，如 https://headscale.teraai.cn:8443）
+#   __DOMAIN__         主域名，用于定位通配符证书路径
+#   __BASE_DOMAIN__    MagicDNS 域名（不能与 server_url 域名相同）
+
+server_url: __HEADSCALE_URL__
+
+listen_addr: 0.0.0.0:8443
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+grpc_allow_insecure: false
+
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+
+derp:
+  server:
+    # 独立 Derper 组件负责中继（见 derper/compose.yaml），内建 DERP 不启用
+    enabled: false
+  # cloud-vm 无法访问 controlplane.tailscale.com，不拉取官方 DERP map
+  urls: []
+  # 由 deploy.sh 生成：ENABLE_DERPER=true 时写入自建 Derper 区域，否则为空 map
+  paths:
+    - /etc/headscale/derp-map.yaml
+  auto_update_enabled: false
+
+disable_check_updates: true
+
+database:
+  type: sqlite
+  gorm:
+    prepare_stmt: true
+    parameterized_queries: true
+    skip_err_record_not_found: true
+    slow_threshold: 1000
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+    wal_autocheckpoint: 1000
+
+# 复用 acme.sh 签发的 *.DOMAIN 通配符证书
+tls_cert_path: /certs/live/__DOMAIN__/fullchain.pem
+tls_key_path: /certs/live/__DOMAIN__/privkey.pem
+
+log:
+  level: info
+  format: text
+
+policy:
+  mode: file
+  path: ""
+
+dns:
+  magic_dns: true
+  base_domain: __BASE_DOMAIN__
+  # 不接管节点本地 DNS，避免影响家里机器的网络环境
+  override_local_dns: false
+  nameservers:
+    global:
+      - 223.5.5.5
+      - 223.6.6.6
+      - 1.1.1.1
+    split: {}
+  search_domains: []
+  extra_records: []
+
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+
+logtail:
+  enabled: false
+
+taildrop:
+  enabled: true

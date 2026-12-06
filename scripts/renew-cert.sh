@@ -55,6 +55,12 @@ main() {
 
   echo "Reloading NPM nginx to load new certificate..."
   docker compose -f "${ROOT_DIR}/compose.yaml" exec npm nginx -s reload
+
+  # Headscale 直接使用通配符证书做 TLS，续签后需重启加载新证书
+  if docker ps --format '{{.Names}}' | grep -qx headscale; then
+    echo "Restarting headscale to load new certificate..."
+    docker compose -f "${ROOT_DIR}/compose.yaml" restart headscale
+  fi
 }
 
 main "$@"

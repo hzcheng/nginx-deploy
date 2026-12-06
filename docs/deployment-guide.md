@@ -1,6 +1,8 @@
-# Tailscale + Nginx Proxy Manager 云服务器部署指南
+# Headscale + Tailscale + Nginx Proxy Manager 云服务器部署指南
 
 > **NPM** 是 **Nginx Proxy Manager** 的缩写，一个基于 Web 界面的 Nginx 图形化管理工具。本文档中用 "NPM" 代指它，不要和 Node.js 的包管理器混淆。
+>
+> 本项目使用 [Headscale](https://headscale.net)（开源的 Tailscale 控制面实现）替代官方 `login.tailscale.com`，设备上仍使用官方 Tailscale 客户端。
 
 ## 目录
 
@@ -11,11 +13,12 @@
   - [4.1 `.env` 环境变量](#41-env-环境变量)
   - [4.2 `compose.yaml`（主入口）](#42-composeyaml主入口)
   - [4.3 `tailscale/compose.yaml`](#43-tailscalecomposeyaml)
-  - [4.4 `npm/compose.yaml`](#44-npmcomposeyaml)
-  - [4.5 `derper/compose.yaml`](#45-derpercomposeyaml)
-  - [4.6 `derper/Dockerfile`](#46-derperdockerfile)
-  - [4.7 `config/services.yml`](#47-configservicesyml)
-  - [4.8 `.gitignore`](#48-gitignore)
+  - [4.4 `headscale/compose.yaml`](#44-headscalecomposeyaml)
+  - [4.5 `npm/compose.yaml`](#45-npmcomposeyaml)
+  - [4.6 `derper/compose.yaml`](#46-derpercomposeyaml)
+  - [4.7 `derper/Dockerfile`](#47-derperdockerfile)
+  - [4.8 `config/services.yml`](#48-configservicesyml)
+  - [4.9 `.gitignore`](#49-gitignore)
 - [5. 部署步骤](#5-部署步骤)
 - [6. Nginx Proxy Manager 配置指南](#6-nginx-proxy-manager-配置指南)
 - [7. Derper 配置（可选）](#7-derper-配置可选)
@@ -46,13 +49,21 @@
 │                         │ 卷挂载: ./certbot/conf:/certs:ro                │
 │                         ▼                                                   │
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │  Headscale 容器（自建控制面）                                        │   │
+│  │  • 端口映射: 7443 → 控制面入口（TLS 复用通配符证书）                │   │
+│  │  • 负责节点注册、下发网络配置/DERP map                               │   │
+│  │  • 替代 login.tailscale.com，国内服务器可直连                        │   │
+│  └─────────────────────────────────────────────────────────────────────┘   │
+│                              │                                              │
+│                              ▼                                              │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
 │  │  Tailscale 容器（网络核心层）                                        │   │
 │  │  • 端口映射: 80 → NPM HTTP                                          │   │
 │  │  • 端口映射: 443 → NPM HTTPS                                        │   │
 │  │  • 端口映射: 127.0.0.1:81 → NPM 管理界面（不暴露公网）              │   │
 │  │  • 端口映射: 41641/udp → WireGuard                                  │   │
 │  │  • 端口映射: 3478/udp → Derper STUN（可选）                         │   │
-│  │  • 创建 /dev/net/tun，加入 tailnet (100.x.y.z)                      │   │
+│  │  • 创建 /dev/net/tun，加入 Headscale 网络 (100.x.y.z)               │   │
 │  └─────────────────────────────────────────────────────────────────────┘   │
 │                              │                                              │
 │                              │ network_mode: service:tailscale              │
@@ -72,17 +83,18 @@
 │  │  Derper（可选，docker compose --profile derper）                     │   │
 │  │  • 监听 HTTP :8080（无证书，TLS 由 NPM 统一处理）                   │   │
 │  │  • STUN UDP 3478（直接暴露）                                        │   │
-│  │  • --verify-clients（仅允许 tailnet 成员连接）                      │   │
+│  │  • 仅中继本 tailnet 节点的加密流量                                   │   │
 │  └─────────────────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────────────────┘
                                          │
-                              Tailscale VPN (WireGuard)
+                        Headscale 网络 (WireGuard over UDP)
                                          │
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              家里主机                                        │
 │                                                                             │
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Tailscale (systemd 或 Docker)                                      │   │
+│  │  Tailscale 官方客户端 (systemd 或 Docker)                            │   │
+│  │  • login-server 指向 Headscale                                      │   │
 │  │  • tailnet IP: 100.a.b.c                                           │   │
 │  └─────────────────────────────────────────────────────────────────────┘   │
 │                              │                                              │
@@ -101,24 +113,29 @@
 |------|------|
 | 用户访问云服务器首页 | `用户 → HTTPS 443 → NPM → 静态页/默认站点` |
 | 用户访问家里服务 | `用户 → HTTPS 443 → NPM → tailnet (100.x.x.x) → 家里服务` |
+| 设备接入控制面 | `设备 → HTTPS 7443 → Headscale`（注册、获取网络配置） |
 | Tailscale P2P 直连 | `云服务器 ↔ UDP 41641 ↔ 家里` (WireGuard) |
 | Tailscale DERP 中继 | `云服务器 ↔ Derper ↔ 家里` (TCP/WebSocket over HTTPS) |
-| 管理员配置 NPM | `管理员 → https://nginx.teraai.cn → NPM Web UI`（HTTPS） |
-| 证书自动续签 | `acme.sh --cron` → 同步到 NPM → `docker compose exec npm nginx -s reload` |
+| 管理员配置 NPM | `管理员 → https://nginx.teraai.cn:6443 → NPM Web UI`（HTTPS） |
+| 证书自动续签 | `acme.sh --cron` → 同步到 NPM → reload nginx + 重启 Headscale |
 | 裸域名访问 | `teraai.cn` 不在证书覆盖范围，建议用 `www.teraai.cn` |
 
 ### 1.3 关键技术决策
 
 | 决策 | 选择 | 原因 |
 |------|------|------|
+| 控制面 | Headscale 自建 | 国内云服务器无法访问 login.tailscale.com；完全自托管 |
+| Headscale TLS | 复用 acme.sh 通配符证书，独立监听 7443 | NPM 依赖 Tailscale 容器网络，若 Headscale 挂 NPM 后面会形成循环依赖 |
 | Tailscale 部署方式 | Docker 容器 | 纯容器化，无 systemd 依赖 |
+| 节点认证 | Headscale pre-auth key（deploy.sh 自动生成） | 无需注册任何账号，一键部署 |
 | NPM 部署方式 | Docker 容器 + `network_mode: service:tailscale` | 共享 tailnet，可直接访问 100.x.x.x |
-| NPM 管理界面访问 | `https://nginx.teraai.cn`（公网 HTTPS） | 首次启动前预填充数据库，无需手动 |
+| NPM 管理界面访问 | `https://nginx.teraai.cn:6443`（公网 HTTPS） | 首次启动前预填充数据库，无需手动 |
 | NPM 版本策略 | 锁定到具体版本（如 `2.11.3`） | 避免 `latest` 漂移，保证预填充数据库兼容 |
 | SSL 证书管理 | acme.sh + AliDNS DNS-01 | 一个通配符证书覆盖所有子域名，自动续签 |
 | 证书导入方式 | 预填充 SQLite + mount 证书文件 | 不依赖 NPM 内部 API，100% 可靠 |
 | Derper TLS | 由 NPM 统一终结 | 证书集中管理，Derper 跑纯 HTTP |
 | Derper STUN | UDP 3478 直接暴露 | Nginx 不支持 UDP 代理，必须直连 |
+| DERP map 下发 | Headscale 配置文件（`derp-map.yaml`） | 无需手动在控制台粘贴 JSON，启用 Derper 时自动生成 |
 | 家里服务 TLS | 不需要独立公网证书 | 云服务器 NPM 已提供 HTTPS，云→家走 Tailscale 加密隧道 |
 
 ---
@@ -130,8 +147,8 @@
 - [ ] 公网 IP（IPv4 或 IPv6）
 - [ ] Ubuntu 22.04+ / Debian 12+ / 其他支持 Docker 的 Linux
 - [ ] 至少 1 vCPU / 1GB RAM（Derper 会额外占用一些内存）
-- [ ] 防火墙放行端口：`80`、`443`、`41641/udp`、`3478/udp`（Derper 可选）
-- [ ] **81 端口不需要放行公网**，管理界面通过 `https://nginx.teraai.cn` 访问
+- [ ] 防火墙放行端口：`443`、`7443`（Headscale）、`3478/udp`（Derper 可选）；NAT VPS 需在控制台映射 6443→443、7443→7443
+- [ ] **81 端口不需要放行公网**，管理界面通过 `https://nginx.teraai.cn:6443:6443` 访问
 
 ### 2.2 域名要求
 
@@ -139,6 +156,7 @@
 - [ ] DNS A 记录指向云服务器公网 IP：
   - `www.teraai.cn` → 云服务器 IP（你的导航网站）
   - `nginx.teraai.cn` → 云服务器 IP（NPM 管理界面）
+  - `headscale.teraai.cn` → 云服务器 IP（Headscale 控制面）
   - `derper.teraai.cn` → 云服务器 IP（Derper 入口，可选）
 - [ ] 如果家里服务想用子域名，也需要相应 DNS 记录：
   - `ha.teraai.cn` → 云服务器 IP（NPM 反代到家里 Home Assistant）
@@ -151,17 +169,14 @@
 - [ ] 为该用户添加权限策略：`AliyunDNSFullAccess`
 - [ ] 创建 AccessKey，记录：
 
-### 2.4 Tailscale 账号
+### 2.4 Headscale（自建控制面，无需注册任何账号）
 
-- [ ] 注册 [Tailscale](https://login.tailscale.com/) 账号
-- [ ] 生成 Auth Key：
-  1. 访问 https://login.tailscale.com/admin/settings/keys
-  2. 点击 **Generate auth key...**
-  3. 配置：
-     - **Reusable**: ✅ Yes（云服务器重启后可复用）
-     - **Ephemeral**: ❌ No（状态持久化，避免重启后 IP 变化）
-     - **Pre-approved**: ✅ Yes（跳过设备审批）
-  4. 复制生成的 key（格式：`tskey-auth-xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxx`）
+本项目的 Tailscale 控制面由 Headscale 提供，**不需要注册 Tailscale 账号、也不需要申请 Auth Key**。
+
+- 节点认证用的 pre-auth key 由 `deploy.sh` 调用 Headscale CLI 自动生成（90 天过期、可复用）
+- 家里主机和其他设备接入时，把登录服务器指向 Headscale 即可：
+  `sudo tailscale up --login-server=https://headscale.teraai.cn:7443 --authkey=<key> --reset`
+- 设备上仍然使用官方 Tailscale 客户端，协议完全兼容
 
 ### 2.5 安装 Docker
 
@@ -206,6 +221,12 @@ nginx-deploy/
 ├── certbot/                    # acme.sh 证书管理
 │   ├── acme-home/              # acme.sh 账号与状态
 │   └── conf/                   # 签发后的证书文件
+├── headscale/                  # Headscale 自建控制面
+│   ├── compose.yaml            # Headscale 服务定义
+│   ├── config/
+│   │   ├── config.yaml.template  # 配置模板（入库）
+│   │   └── config.yaml         # 由 deploy.sh 渲染生成（不入库）
+│   └── data/                   # SQLite 数据、Noise 密钥（自动创建）
 ├── tailscale/                  # Tailscale 网络核心
 │   ├── compose.yaml            # Tailscale 服务定义
 │   └── state/                  # tailscaled.state（自动创建）
@@ -229,14 +250,30 @@ nginx-deploy/
 # 基础配置
 # ============================================
 
-# 云服务器在 Tailscale 中的主机名
+# 云服务器在 Headscale 网络中的主机名
 TAILSCALE_HOSTNAME=cloud-server
 
-# Tailscale Auth Key（从 https://login.tailscale.com/admin/settings/keys 获取）
-TS_AUTHKEY=tskey-auth-xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxx
-
-# 是否接受 Tailscale DNS
+# 是否接受 Headscale 下发的 DNS 配置
 TS_ACCEPT_DNS=true
+
+# ============================================
+# Headscale 自建控制面
+# ============================================
+
+# Headscale 版本锁定
+HEADSCALE_IMAGE_TAG=0.29.8
+
+# 控制面对外地址（DNS A 记录需指向云服务器）
+HEADSCALE_URL=https://headscale.teraai.cn:7443
+
+# Headscale 监听端口（防火墙需放行）
+HEADSCALE_PORT=7443
+
+# Headscale 用户名（节点归属，deploy.sh 自动创建）
+HEADSCALE_USER=cloud
+
+# NPM 对外端口（NAT VPS 外网 6443 → 内网 443）
+NPM_PUBLIC_PORT=6443
 
 # ============================================
 # NPM 版本锁定
@@ -266,7 +303,7 @@ ALI_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # ============================================
 
 # Derper 域名
-DERP_DOMAIN=derp.teraai.cn
+DERP_DOMAIN=derper.teraai.cn
 
 # Derper HTTP 内部端口（不需要暴露到宿主机，NPM 反代）
 DERP_HTTP_PORT=8080
@@ -281,6 +318,7 @@ DERP_STUN_PORT=3478
 
 ```yaml
 include:
+  - ./headscale/compose.yaml
   - ./tailscale/compose.yaml
   - ./npm/compose.yaml
   - ./derper/compose.yaml
@@ -310,7 +348,10 @@ services:
     volumes:
       - ./tailscale/state:/var/lib/tailscale
     environment:
+      # pre-auth key 由 deploy.sh 调用 headscale CLI 自动生成后注入
       - TS_AUTHKEY=${TS_AUTHKEY:-}
+      # 自建 Headscale 控制面地址
+      - TS_EXTRA_ARGS=--login-server=${HEADSCALE_URL:?HEADSCALE_URL not set in .env}
       - TS_STATE_DIR=/var/lib/tailscale
       - TS_USERSPACE=false
       - TS_ACCEPT_DNS=${TS_ACCEPT_DNS:-true}
@@ -333,7 +374,38 @@ services:
         max-file: 3
 ```
 
-### 4.4 `npm/compose.yaml`
+### 4.4 `headscale/compose.yaml`
+
+Headscale 是自建控制面，独立监听 7443 端口，TLS 直接使用 acme.sh 签发的通配符证书（不走 NPM 反代，否则与 Tailscale 容器形成循环依赖）：
+
+```yaml
+services:
+  headscale:
+    image: headscale/headscale:${HEADSCALE_IMAGE_TAG:-0.29.8}
+    container_name: headscale
+    restart: unless-stopped
+    command: serve
+    volumes:
+      - ./headscale/config:/etc/headscale
+      - ./headscale/data:/var/lib/headscale
+      - ./certbot/conf:/certs:ro
+    ports:
+      - "${HEADSCALE_PORT:-7443}:8443"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+```
+
+配置文件 `headscale/config/config.yaml` 由 `deploy.sh` 用 `config.yaml.template` 渲染生成（`server_url`、证书路径、MagicDNS base_domain 随 `.env` 变化），不提交到 Git。关键配置点：
+
+- `derp.urls: []`：不拉取官方 DERP map（云服务器访问不了 controlplane.tailscale.com）
+- `derp.paths`：指向 `derp-map.yaml`，`ENABLE_DERPER=true` 时由 deploy.sh 写入自建 Derper 区域（ID 900）
+- `dns.override_local_dns: false`：不接管节点本地 DNS，避免影响家里机器
+- `tls_cert_path` / `tls_key_path`：指向挂载的 `*.teraai.cn` 通配符证书
+
+### 4.5 `npm/compose.yaml`
 
 NPM 共享 Tailscale 的网络命名空间，可直接访问 tailnet IP：
 
@@ -367,7 +439,7 @@ services:
 
 > ⚠️ **务必使用 `${NPM_IMAGE_TAG}` 锁定版本**，不要用 `latest`。预填充数据库脚本依赖特定表结构。
 
-### 4.5 `derper/compose.yaml`
+### 4.6 `derper/compose.yaml`
 
 Derper 是可选服务，带有 `profiles: [derper]`，默认不启动。需要时会自动 multi-stage build：
 
@@ -388,7 +460,7 @@ services:
       - DERP_HTTP_PORT=${DERP_HTTP_PORT:-8080}
     # 必须写成一行，YAML 的 > 折叠换行符会导致 derper 参数被 shell 当成独立命令
     command: >
-      /bin/sh -c 'if [ -z "$${DERP_HOSTNAME}" ]; then echo "ERROR: DERP_DOMAIN is not set in .env" && exit 1; fi && echo "Starting derper on HTTP port $${DERP_HTTP_PORT}..." && derper -hostname $${DERP_HOSTNAME} -a :$${DERP_HTTP_PORT} -stun -stun-port ${DERP_STUN_PORT:-3478} -verify-clients'
+      /bin/sh -c 'if [ -z "$${DERP_HOSTNAME}" ]; then echo "ERROR: DERP_DOMAIN is not set in .env" && exit 1; fi && echo "Starting derper on HTTP port $${DERP_HTTP_PORT}..." && derper -hostname $${DERP_HOSTNAME} -a :$${DERP_HTTP_PORT} -stun -stun-port ${DERP_STUN_PORT:-3478}'
     depends_on:
       - tailscale
     healthcheck:
@@ -404,7 +476,7 @@ services:
         max-file: 3
 ```
 
-### 4.6 `derper/Dockerfile`
+### 4.7 `derper/Dockerfile`
 
 ```dockerfile
 # 构建阶段
@@ -427,7 +499,7 @@ COPY --from=builder /go/bin/derper /usr/local/bin/derper
 CMD ["derper"]
 ```
 
-### 4.7 `config/services.yml`（可选，预定义基础服务）
+### 4.8 `config/services.yml`（可选，预定义基础服务）
 
 首次部署时，`deploy.sh` 会读取此文件，由 `init-db.py` 预生成数据库时一并创建预定义的 Proxy Host。
 
@@ -445,7 +517,7 @@ services:
 
 > 如果你不需要预定义，可以留空或删除此文件。后续所有服务都通过 NPM Web UI 手动添加。
 
-### 4.8 `.gitignore`
+### 4.9 `.gitignore`
 
 ```
 .env
@@ -454,6 +526,10 @@ npm/data/*
 npm/letsencrypt/*
 certbot/acme-home/*
 certbot/conf/*
+headscale/data/*
+headscale/config/config.yaml
+headscale/config/derp-map.yaml
+logs/*
 !*/.gitkeep
 ```
 
@@ -480,8 +556,9 @@ nano .env  # 或 vim，按需编辑
 
 ```bash
 TAILSCALE_HOSTNAME=my-cloud-server
-TS_AUTHKEY=tskey-auth-xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxx
 TS_ACCEPT_DNS=true
+
+HEADSCALE_URL=https://headscale.teraai.cn:7443
 
 DOMAIN=teraai.cn
 LETSENCRYPT_EMAIL=admin@teraai.cn
@@ -501,22 +578,25 @@ DERP_STUN_PORT=3478
 
 `deploy.sh` 会自动完成以下步骤：
 
-1. 启动 `tailscale` 容器，等待自动认证
-2. 使用 `acme.sh` 签发通配符证书 `*.teraai.cn`（不覆盖裸域名）
-3. **预填充 NPM 数据库**：
+1. 使用 `acme.sh` 签发通配符证书 `*.teraai.cn`（不覆盖裸域名）
+2. 渲染 Headscale 配置（`headscale/config/config.yaml` + `derp-map.yaml`）并启动 Headscale
+3. 创建 Headscale 用户并生成 pre-auth key（不写回 `.env`）
+4. 启动 `tailscale` 容器，用 pre-auth key 自动认证接入 Headscale
+5. **预填充 NPM 数据库**：
    - 运行 `scripts/init-db.py`，生成预配置的 `database.sqlite`
    - 数据库包含默认用户、通配符证书记录、基础 Proxy Host
    - 证书文件复制到 `./npm/data/custom_ssl/npm-1/`
-4. 启动 `npm` 容器，NPM 启动后直接读取预配置，无需任何手动操作
-5. **如果 `ENABLE_DERPER=true`**：自动 build 并启动 Derper
-6. 设置 cron 自动续签
+6. 启动 `npm` 容器，NPM 启动后直接读取预配置，无需任何手动操作
+7. **如果 `ENABLE_DERPER=true`**：自动 build 并启动 Derper（DERP map 已在第 2 步写入 Headscale 配置）
+8. 设置 cron 自动续签
 
 部署完成后，你会看到输出信息：
 
 ```
 ✅ 部署完成！
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🌐 管理界面: https://nginx.teraai.cn
+🌐 管理界面: https://nginx.teraai.cn:6443
+🔐 控制面:   https://headscale.teraai.cn:7443
 📧 默认账号: admin@example.com
 ⚠️  首次登录后请立即修改默认密码
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -529,8 +609,12 @@ DERP_STUN_PORT=3478
 docker compose ps
 
 # 查看各服务日志
+docker compose logs -f headscale
 docker compose logs -f tailscale
 docker compose logs -f npm
+
+# 查看 Headscale 节点（cloud-server 应已注册）
+docker exec headscale headscale nodes list
 ```
 
 ### 5.5 访问 NPM 管理界面
@@ -538,12 +622,12 @@ docker compose logs -f npm
 部署完成后，NPM 管理界面通过 **HTTPS** 访问：
 
 ```
-https://nginx.teraai.cn
+https://nginx.teraai.cn:6443
 ```
 
 **⚠️ 重要安全提醒：**
 - **81 端口不暴露在公网**，不要在你的云服务器防火墙中放行 81 端口
-- 管理界面只能通过 `https://nginx.teraai.cn` 访问（走 443 端口，由 NPM 自身反代）
+- 管理界面只能通过 `https://nginx.teraai.cn:6443` 访问（外网 6443 映射到 NPM 的 443，由 NPM 自身反代）
 - 首次登录后**务必立即修改默认密码**
 
 ---
@@ -592,6 +676,7 @@ NPM 容器内（通过卷挂载）：
 1. `acme.sh --cron` 检测并续签证书
 2. 新证书复制到 `./npm/data/custom_ssl/npm-1/`
 3. `docker compose exec npm nginx -s reload` 热重载 Nginx 加载新证书（无需重启容器）
+4. 重启 Headscale 容器加载新证书（Headscale 直接使用证书文件做 TLS）
 
 > ⚠️ **NPM 版本已锁定**，升级版本前需重新测试 `init-db.py` 的兼容性。
 
@@ -599,7 +684,7 @@ NPM 容器内（通过卷挂载）：
 
 `www.teraai.cn` 作为你的导航页/首页，首次部署时已由脚本自动创建。如果你需要修改：
 
-1. 登录 `https://nginx.teraai.cn`
+1. 登录 `https://nginx.teraai.cn:6443`
 2. 点击 **Hosts** → **Proxy Hosts**
 3. 找到 `www.teraai.cn` 条目，点击编辑
 4. 根据你的实际情况修改 Forward 目标：
@@ -613,7 +698,7 @@ NPM 容器内（通过卷挂载）：
 
 假设家里有一台 Home Assistant 运行在 Tailscale IP `100.a.b.c:8123`：
 
-1. 登录 `https://nginx.teraai.cn`
+1. 登录 `https://nginx.teraai.cn:6443`
 2. 点击 **Hosts** → **Proxy Hosts** → **Add Proxy Host**
 3. 填写：
    - **Domain Names**: `ha.teraai.cn`
@@ -649,7 +734,7 @@ proxy_read_timeout 86400;
 
 如果你需要手动查看或修改配置：
 
-1. 登录 `https://nginx.teraai.cn`
+1. 登录 `https://nginx.teraai.cn:6443`
 2. **Hosts** → **Proxy Hosts**
 3. 找到 `nginx.teraai.cn` 条目：
    - **Forward Hostname / IP**: `127.0.0.1`
@@ -659,7 +744,7 @@ proxy_read_timeout 86400;
    - **Force SSL**: ✅
    - **HTTP/2 Support**: ✅
 
-> 🔒 管理界面始终通过 `https://nginx.teraai.cn` 访问，81 端口不暴露在公网。
+> 🔒 管理界面始终通过 `https://nginx.teraai.cn:6443` 访问，81 端口不暴露在公网。
 
 ### 6.5 添加更多家里服务
 
@@ -681,7 +766,7 @@ proxy_read_timeout 86400;
 
 如果你需要修改：
 
-1. 登录 `https://nginx.teraai.cn`
+1. 登录 `https://nginx.teraai.cn:6443`
 2. **Hosts** → **Proxy Hosts**
 3. 找到 `www.teraai.cn` 条目并编辑
 4. 根据你的实际情况修改 Forward 目标：
@@ -729,35 +814,28 @@ proxy_buffering off;
 
 6. 点击 **Save**
 
-### 7.3 在 Tailscale ACL 中注册自定义 DERP
+### 7.3 DERP map：Headscale 自动下发，无需手动配置
 
-访问 https://login.tailscale.com/admin/acls/file，在 JSON 中添加：
+当 `.env` 中 `ENABLE_DERPER=true` 时，`deploy.sh` 会自动生成 `headscale/config/derp-map.yaml`：
 
-```json
-{
-  "derpMap": {
-    "OmitDefaultRegions": false,
-    "Regions": {
-      "900": {
-        "RegionID": 900,
-        "RegionCode": "myderp",
-        "RegionName": "My Cloud DERP",
-        "Nodes": [
-          {
-            "Name": "1",
-            "RegionID": 900,
-            "HostName": "derper.teraai.cn",
-            "DERPPort": 443,
-            "InsecureForTests": false
-          }
-        ]
-      }
-    }
-  }
-}
+```yaml
+regions:
+  900:
+    regionid: 900
+    regioncode: cloud-derp
+    regionname: Cloud DERP
+    nodes:
+      - name: 900a
+        regionid: 900
+        hostname: derper.teraai.cn
+        derpport: 6443
+        stunport: 3478
 ```
 
-保存后，Tailscale 会自动将 `900` 号区域作为可用 DERP 节点。你的设备在无法 P2P 直连时，会通过这个节点中继。
+Headscale 通过 `derp.paths` 加载该文件，并自动把 900 号区域下发给所有节点——
+不需要像官方 Tailscale 那样手动在控制台粘贴 `derpMap` JSON。你的设备在无法 P2P 直连时，会通过这个节点中继。
+
+> 注意：`derp.urls` 为空，节点只使用自建 DERP（云服务器无法访问官方 DERP map 源）。这是一个单点，如自建 Derper 宕机则仅剩 P2P 直连。
 
 ### 7.4 验证 Derper 是否工作
 
@@ -765,11 +843,14 @@ proxy_buffering off;
 # 在云服务器上查看 derper 日志
 docker compose logs -f derper
 
+# 在任一设备上查看 DERP map 是否包含自建区域
+tailscale debug derp-map | grep -A6 900
+
 # 在家里主机上查看当前使用的 DERP
 tailscale netcheck
 ```
 
-如果看到 `DERP: 900`（或你设置的 RegionID），说明自定义 DERP 已生效。
+如果在 netcheck 输出中看到 900 号区域的延迟数据，说明自定义 DERP 已生效。
 
 ### 7.5 关闭 Derper
 
@@ -794,13 +875,33 @@ curl -fsSL https://tailscale.com/install.sh | sh
 # 下载客户端: https://tailscale.com/download
 ```
 
-### 8.2 登录并加入 tailnet
+### 8.2 登录并加入 Headscale 网络
+
+**方式一：pre-auth key（推荐）**
+
+在云服务器上生成 key：
 
 ```bash
-sudo tailscale up
+docker exec headscale headscale preauthkeys create --user cloud --reusable
 ```
 
-访问输出的 URL 完成认证。
+然后在家里主机执行：
+
+```bash
+sudo tailscale up --login-server=https://headscale.teraai.cn:7443 --authkey=<key> --reset
+```
+
+**方式二：交互式注册**
+
+```bash
+sudo tailscale up --login-server=https://headscale.teraai.cn:7443
+```
+
+命令输出一个 `mkey:...` 后，在云服务器上完成注册：
+
+```bash
+docker exec headscale headscale nodes register --user cloud --key mkey:xxxxxxxx
+```
 
 ### 8.3 查看 Tailscale IP
 
@@ -817,10 +918,18 @@ tailscale ip -4
 
 ```bash
 # 假设家里局域网是 192.168.1.0/24
-sudo tailscale up --advertise-routes=192.168.1.0/24 --accept-dns=false
+sudo tailscale up --login-server=https://headscale.teraai.cn:7443 --advertise-routes=192.168.1.0/24 --accept-dns=false --reset
 ```
 
-然后在 Tailscale 后台开启路由：**Machines** → 点击家里主机 → **Edit route settings** → 开启对应路由。
+然后在云服务器上批准路由：
+
+```bash
+# 查看节点宣告的路由
+docker exec headscale headscale nodes list -o json-line
+
+# 批准路由（<id> 为节点 ID）
+docker exec headscale headscale routes approve -i <id> -r 192.168.1.0/24
+```
 
 ### 8.5 家里服务部署
 
@@ -843,8 +952,13 @@ sudo tailscale up --advertise-routes=192.168.1.0/24 --accept-dns=false
 docker compose ps
 
 # 各服务日志
+docker compose logs -f headscale
 docker compose logs -f tailscale
 docker compose logs -f npm
+
+# Headscale 节点管理
+docker exec headscale headscale nodes list
+docker exec headscale headscale users list
 
 # Derper 日志（如果已启动）
 docker compose logs -f derper
@@ -887,7 +1001,8 @@ tar czf nginx-deploy-backup-$(date +%Y%m%d).tar.gz \
   npm/data \
   certbot/conf \
   certbot/acme-home \
-  tailscale/state
+  tailscale/state \
+  headscale/data
 ```
 
 ### 9.5 恢复
@@ -911,7 +1026,7 @@ docker compose up -d
 # 自动化测试：跳过确认
 ./scripts/uninstall.sh --yes
 
-# 保留 Tailscale：不删除容器和认证状态，避免重新申请 auth key
+# 保留 Tailscale/Headscale：不删除容器和认证状态，避免节点重新认证
 ./scripts/uninstall.sh --yes --keep-tailscale
 ```
 
@@ -930,11 +1045,20 @@ docker compose up -d
 **排查**：
 
 ```bash
-# 检查 Auth Key 是否正确
-grep TS_AUTHKEY .env
+# 确认 Headscale 健康（HEADSCALE_URL 域名需解析到本机，7443 已放行）
+curl -k https://headscale.teraai.cn:7443/health
 
-# 手动触发认证
-docker exec -it tailscale tailscale up --authkey=tskey-auth-xxx
+# 查看 Headscale 日志
+docker compose logs -f headscale
+
+# 手动生成 pre-auth key 并触发认证
+docker exec headscale headscale preauthkeys create --user cloud --reusable
+docker exec -it tailscale tailscale up --login-server=https://headscale.teraai.cn:7443 --authkey=<key>
+
+# 如果 tailscale/state 残留了旧控制面（如 login.tailscale.com）的登录状态，清除后重新认证
+docker compose stop tailscale
+rm -rf tailscale/state/*
+docker compose up -d tailscale
 
 # 查看详细状态
 docker exec tailscale tailscale status
@@ -1015,13 +1139,15 @@ docker compose logs derper
 # 测试 derper 的 HTTPS 可达性（从外部）
 curl -I https://derper.teraai.cn
 
-# 检查 Tailscale ACL 是否正确保存
-# 访问 https://login.tailscale.com/admin/acls/file 确认
+# 检查 Headscale 是否下发了 DERP map
+tailscale debug derp-map | grep 900
+cat headscale/config/derp-map.yaml
+docker compose logs headscale | grep -i derp
 ```
 
 ### 10.5 NPM 管理界面无法访问
 
-**现象**：`https://nginx.teraai.cn` 无法打开。
+**现象**：`https://nginx.teraai.cn:6443` 无法打开。
 
 **排查**：
 
@@ -1033,7 +1159,7 @@ curl -I https://derper.teraai.cn
 
 2. **确认 443 端口可达**：
    ```bash
-   curl -I https://nginx.teraai.cn
+   curl -I https://nginx.teraai.cn:6443
    # 如果证书错误但返回 HTTP 200，说明服务正常
    ```
 
@@ -1057,7 +1183,7 @@ curl -I https://derper.teraai.cn
 - **81 端口不暴露公网**，管理界面只能通过 HTTPS 域名访问
 - ✅ 首次登录后立即修改默认密码
 - ✅ 考虑启用 NPM 的 Two-Factor Authentication
-- ✅ 在 Tailscale ACL 中可以进一步限制设备访问权限
+- ✅ 在 Headscale 的 ACL policy 中可以进一步限制设备访问权限
 
 ### 11.5 文件权限与环境变量
 
@@ -1082,29 +1208,32 @@ docker compose up -d npm
 ```bash
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
-sudo ufw allow 41641/udp
+sudo ufw allow 7443/tcp      # Headscale 控制面
+sudo ufw allow 41641/udp   # （可选）WireGuard P2P
 # 81 端口不要放行！
 # sudo ufw deny 81/tcp
 ```
 
-### 11.7 Tailscale Auth Key 过期
+### 11.7 pre-auth key 过期
 
-Tailscale Auth Key 默认 90 天过期。到期后：
-1. 在 https://login.tailscale.com/admin/settings/keys 重新生成
-2. 更新 `.env` 中的 `TS_AUTHKEY`
-3. 删除 `./tailscale/state/` 下的旧状态文件
-4. 重启容器：`docker compose restart tailscale`
+deploy.sh 生成的 pre-auth key 默认 90 天过期。到期后容器节点需要重新认证：
 
-### 11.2 Tailscale
+1. 生成新 key：`docker exec headscale headscale preauthkeys create --user cloud --reusable`
+2. 删除 `./tailscale/state/` 下的旧状态文件
+3. `TS_AUTHKEY=<key> docker compose up -d tailscale` 重新认证
 
-- ✅ Auth Key 设置为 **Reusable + Not Ephemeral**，避免重启后 IP 变化
-- ✅ 在 Tailscale 后台开启 **Device Authorization**（如果团队成员多）
-- ✅ 定期检查 **Machines** 列表，移除不认识的设备
-- ✅ 使用 ACL 限制设备之间的访问权限
+> 只要 `tailscale/state` 状态目录不删除、节点未被 Headscale 踢出，容器重启不需要重新认证，90 天过期只影响新认证。
+
+### 11.2 Tailscale / Headscale
+
+- ✅ pre-auth key 设置为 **Reusable**，有效期 90 天，由 deploy.sh 自动生成不落盘
+- ✅ 定期 `docker exec headscale headscale nodes list` 检查，移除不认识的设备
+- ✅ 可在 `headscale/config/config.yaml` 中配置 `policy.path` 使用 ACL 限制设备之间的访问权限
+- ✅ `headscale/data` 包含 Noise 私钥和节点数据库，备份时注意保密
 
 ### 11.3 Derper
 
-- ✅ 始终开启 `--verify-clients`，防止外部滥用
+- ✅ Derper 仅中继本网络节点的端到端加密流量，无法解密内容
 - ✅ 如果不需要，保持 Derper 关闭（`docker compose --profile derper down`）
 
 ### 11.4 家里服务
@@ -1114,5 +1243,5 @@ Tailscale Auth Key 默认 90 天过期。到期后：
 
 ---
 
-*文档版本: 2.1*
-*最后更新: 2026-05-25*
+*文档版本: 3.0*
+*最后更新: 2026-12-06*

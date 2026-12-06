@@ -57,7 +57,11 @@ require_values() {
 }
 
 run_acme() {
+  # 清空代理变量：宿主机的 http(s)_proxy 会被 docker CLI 自动注入容器，
+  # 容器内无法访问宿主机 localhost 代理，导致 curl error 7
   docker run --rm \
+    -e http_proxy= -e https_proxy= -e all_proxy= \
+    -e HTTP_PROXY= -e HTTPS_PROXY= -e ALL_PROXY= \
     -e Ali_Key="${ALI_KEY}" \
     -e Ali_Secret="${ALI_SECRET}" \
     -v "${ACME_HOME_HOST}:/acme.sh" \

@@ -7,7 +7,7 @@ ENV_FILE="${ROOT_DIR}/.env"
 cd "${ROOT_DIR}"
 
 # 默认需要确认，CI 或自动化测试时传入 --yes
-# --keep-tailscale: 保留 Tailscale 容器和状态，避免重新申请 auth key
+# --keep-tailscale: 保留 Tailscale/Headscale 容器和状态，避免节点重新认证
 AUTO_CONFIRM=false
 KEEP_TAILSCALE=false
 for arg in "$@"; do
@@ -22,7 +22,7 @@ Usage: ./scripts/uninstall.sh [OPTIONS]
 
 Options:
   --yes, -y          跳过交互确认，直接执行清理
-  --keep-tailscale   保留 Tailscale 容器和认证状态，避免重新申请 auth key
+  --keep-tailscale   保留 Tailscale/Headscale 容器和认证状态，避免节点重新认证
   --help, -h         显示此帮助信息
 
 Examples:
@@ -42,12 +42,12 @@ if [[ "$AUTO_CONFIRM" != true ]]; then
   echo "⚠️  此操作将删除容器、数据卷和定时任务，且不可恢复。"
   echo "   以下数据将被永久删除："
   if [[ "$KEEP_TAILSCALE" == true ]]; then
-    echo "     - Docker 容器: npm, derper (保留 tailscale)"
+    echo "     - Docker 容器: npm, derper (保留 tailscale, headscale)"
     echo "     - 数据目录: npm/data, npm/letsencrypt, certbot/, logs/"
-    echo "     - Tailscale 状态和容器将被保留"
+    echo "     - Tailscale/Headscale 状态和容器将被保留"
   else
-    echo "     - Docker 容器: tailscale, npm, derper"
-    echo "     - 数据目录: npm/data, npm/letsencrypt, tailscale/state, certbot/"
+    echo "     - Docker 容器: tailscale, npm, derper, headscale"
+    echo "     - 数据目录: npm/data, npm/letsencrypt, tailscale/state, headscale/data, certbot/"
     echo "     - 日志目录: logs/"
   fi
   echo "     - cron 自动续签任务"
@@ -63,7 +63,7 @@ fi
 # 1. 停止并删除容器
 # -----------------------------------------------------------------------------
 if [[ "$KEEP_TAILSCALE" == true ]]; then
-  echo "🛑 停止并删除 npm、derper 容器（保留 tailscale）..."
+  echo "🛑 停止并删除 npm、derper 容器（保留 tailscale、headscale）..."
   docker compose -f ./npm/compose.yaml -f ./derper/compose.yaml down 2>/dev/null || true
   # 如果上面的 down 失败（derper 可能在 profile 里），尝试停止具体容器
   docker stop npm derper 2>/dev/null || true
@@ -77,6 +77,9 @@ fi
 # 2. 删除数据目录
 # -----------------------------------------------------------------------------
 echo "🗑️  删除数据目录..."
+rm -f \
+  "${ROOT_DIR}/headscale/config/config.yaml" \
+  "${ROOT_DIR}/headscale/config/derp-map.yaml"
 if [[ "$KEEP_TAILSCALE" == true ]]; then
   rm -rf \
     "${ROOT_DIR}/npm/data" \
@@ -88,6 +91,7 @@ else
     "${ROOT_DIR}/npm/data" \
     "${ROOT_DIR}/npm/letsencrypt" \
     "${ROOT_DIR}/tailscale/state" \
+    "${ROOT_DIR}/headscale/data" \
     "${ROOT_DIR}/certbot" \
     "${ROOT_DIR}/logs"
 fi
@@ -126,6 +130,6 @@ echo "     - .env"
 echo "     - scripts/"
 echo "     - config/"
 if [[ "$KEEP_TAILSCALE" == true ]]; then
-  echo "     - tailscale/ (容器和状态已保留)"
+  echo "     - tailscale/、headscale/ (容器和状态已保留)"
 fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

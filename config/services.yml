@@ -18,7 +18,8 @@ services:
   #   target: http://100.101.7.100:8123
   #   websocket: true
 
-# TCP/UDP 流代理（端口号需在 tailscale/compose.yaml 中暴露）
+# TCP/UDP 流代理（端口号需在 tailscale/compose.yaml 中暴露，
+# 且 NAT VPS 环境需在服务商控制台另行添加端口映射才能从公网访问）
 # 默认已暴露端口范围 2220-2230，可按需分配
 streams:
   # 示例：代理另一台机器的 SSH

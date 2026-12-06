@@ -4,4 +4,8 @@ npm/data/*
 npm/letsencrypt/*
 certbot/acme-home/*
 certbot/conf/*
+headscale/data/*
+headscale/config/config.yaml
+headscale/config/derp-map.yaml
+logs/*
 !*/.gitkeep
