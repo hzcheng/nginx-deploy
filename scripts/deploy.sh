@@ -84,6 +84,7 @@ DERP_STUN_PORT=$(read_env_var "DERP_STUN_PORT" || echo "3478")
 NPM_PUBLIC_PORT=$(read_env_var "NPM_PUBLIC_PORT" || echo "6443")
 # NPM 启动时会拉取 AWS IP Ranges，国内机器连接超时拖慢启动约 2 分钟
 NPM_STARTUP_TIMEOUT=$(read_env_var "NPM_STARTUP_TIMEOUT" || echo "300")
+RENEW_MODE=$(read_env_var "RENEW_MODE" || echo "local")
 TS_AUTHKEY_OLD=$(read_env_var "TS_AUTHKEY" || true)
 
 # 检查 .env 必填项
@@ -231,11 +232,17 @@ fi
 # ------------------------------------------------------------------------------
 # 7. 设置 cron 自动续签
 # ------------------------------------------------------------------------------
-mkdir -p "${ROOT_DIR}/logs"
-CRON_JOB="0 3 * * 1 cd ${ROOT_DIR} && ./scripts/renew-cert.sh >> ${ROOT_DIR}/logs/acme-renew.log 2>&1"
-if ! (crontab -l 2>/dev/null | grep -qF "${ROOT_DIR}/scripts/renew-cert.sh"); then
-  echo "📝 设置 cron 自动续签..."
-  (crontab -l 2>/dev/null || true; echo "${CRON_JOB}") | crontab -
+# RENEW_MODE=push 时证书续签由外部机器（renew-and-push-cert.sh）负责，跳过本机 cron；
+# 无国际出口的 VPS 连不上 CA API，必须用 push 模式
+if [[ "${RENEW_MODE}" == "local" ]]; then
+  mkdir -p "${ROOT_DIR}/logs"
+  CRON_JOB="0 3 * * 1 cd ${ROOT_DIR} && ./scripts/renew-cert.sh >> ${ROOT_DIR}/logs/acme-renew.log 2>&1"
+  if ! (crontab -l 2>/dev/null | grep -qF "${ROOT_DIR}/scripts/renew-cert.sh"); then
+    echo "📝 设置 cron 自动续签..."
+    (crontab -l 2>/dev/null || true; echo "${CRON_JOB}") | crontab -
+  fi
+else
+  echo "ℹ️  RENEW_MODE=${RENEW_MODE}：跳过本机续签 cron"
 fi
 
 # ------------------------------------------------------------------------------
